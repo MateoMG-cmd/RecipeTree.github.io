@@ -1,8 +1,11 @@
 # Árbol de recetas: Matrix of Materia
 
 Página para planear fabricaciones en el modpack **Matrix of Materia** (Minecraft 1.21.1, NeoForge).
-Eliges qué quieres hacer y muestra el árbol de recetas, los pasos con casillas para marcar,
-los materiales, las máquinas y el costo en energía y tiempo.
+Eliges qué quieres hacer y tienes tres vistas:
+
+- **Por etapas**: qué juntar primero y qué hacer después, en tarjetas con casillas y barra de avance.
+- **Árbol**: la meta y sus ingredientes; abres solo la rama que te interesa. Incluye el diagrama completo opcional.
+- **Materiales y costo**: materiales, máquinas, energía y tiempo.
 
 ## Publicarla en GitHub Pages
 

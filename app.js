@@ -38,7 +38,7 @@ const key=()=>'arbol.'+packId;
 function save(){store.set(key(),{targets:P.targets,choices:{...P.choices},raw:[...P.raw],done:[...done]})}
 let done=new Set();
 async function loadPack(meta){
-  const d=await (await fetch('data/'+meta.file)).json();
+  const d=await (await fetch('data/'+meta.file+'?v=2')).json();
   packId=meta.id;iconCache.clear();
   DB={items:d.items,icons:d.icons,tags:d.tags,machines:d.machines,name:d.name};
   DB.recipes=d.recipes.map(r=>{const m=d.machines[r.m];return{id:r.id,type:r.m,machine:m.n,mkey:r.m,station:m.st,
@@ -84,18 +84,19 @@ function showView(name){
 
 /* ---------- plan ---------- */
 function addTarget(id,n){
+  open.clear();
   const unit=isFluid(id)?1000:1,t=P.targets.find(t=>t.id===id);
   if(t)t.qty+=n||unit;else P.targets.push({id,qty:n||unit});
   $('#search').value='';filter='all';
   showView('plan');refresh();
 }
-function setQty(t,v){t.qty=Math.max(1,Math.min(100000,Math.round(v)||1));refresh()}
+function setQty(t,v){open.clear();t.qty=Math.max(1,Math.min(100000,Math.round(v)||1));refresh()}
 function refresh(refit=true){
   save();
   if(!P.targets.length){result=null;showView('home');return}
   renderTargets();
   try{result=compute()}catch(e){console.error(e);result=null;$('#stats').replaceChildren(el('p',{},'No se pudo calcular: '+e.message));return}
-  renderStats();renderSteps();renderMats();draw(refit);
+  renderStats();renderStages();renderExplorer();renderMats();picked=null;if(!$('#diagram').hidden)draw(refit);else if(refit)view.textContent='';
 }
 function renderTargets(){
   $('#targets').replaceChildren(...P.targets.map((t,i)=>{const step=isFluid(t.id)?1000:1;
@@ -112,22 +113,129 @@ function renderStats(){
 }
 const stepKey=e=>e.R.id+'*'+e.runs;
 const mainOut=e=>(e.R.out.find(o=>result.chosen.get(o.id)?.id===e.R.id)||e.R.out[0]).id;
-function renderSteps(){
-  const list=steps(result),pane=$('#pane-steps');
-  const count=el('b',{}),paint=()=>{count.textContent=`${list.filter(e=>done.has(stepKey(e))).length} de ${list.length} pasos hechos`};
-  const ol=el('ol',{class:'steps'},list.map((e,i)=>{const k=stepKey(e),id=mainOut(e),catalysts=e.R.slots.map((s,j)=>s.consumed?null:nameOf(e.p[j])).filter(Boolean);
-    const box=el('input',{type:'checkbox'});box.checked=done.has(k);
-    const lab=el('label',{class:box.checked?'done':''},box,img(id,40),el('span',{},
-      el('b',{},`Paso ${i+1}: ${outputsOf(e).map(o=>`${qty(o.id,o.n)} ${nameOf(o.id)}`).join(' y ')}`),
-      el('div',{},`${e.R.machine}, ${fmt(e.runs)} ${e.runs===1?'vez':'veces'}`),
-      el('div',{class:'mut'},inputsOf(e).length?'Usa '+listText(inputsOf(e)):'No usa materiales'),
-      catalysts.length?el('div',{class:'mut'},'Ten a la mano (no se gasta): '+catalysts.join(', ')):null,
-      e.R.notes.map(n=>el('span',{class:'note'},n))));
-    box.onchange=()=>{box.checked?done.add(k):done.delete(k);lab.className=box.checked?'done':'';paint();save()};
-    return el('li',{},lab)}));
-  paint();
-  pane.replaceChildren(el('div',{class:'progress'},count,el('button',{type:'button',onclick:()=>{done.clear();save();renderSteps()}},'Desmarcar todo')),ol);
+
+/* ---------- etapas ---------- */
+/* Quién fabrica cada entrada de una receta dentro del plan */
+function planIndex(){
+  const byRecipe=new Map(result.active.map(e=>[e.R.id,e]));
+  const maker=(e,i)=>{const s=e.R.slots[i];if(!s.consumed)return null;const x=e.p[i];if(result.cuts.has(e.R.id+'\n'+x))return null;const m=byRecipe.get(result.chosen.get(x)?.id);return m&&m!==e?m:null};
+  return{byRecipe,maker};
 }
+/* Las cadenas seguidas en una misma máquina (como los 16 pasos del Rainbow Materia) se juntan en una sola fila */
+function buildStages(){
+  const {maker}=planIndex(),list=steps(result),users=new Map();
+  for(const e of list)e.R.slots.forEach((s,i)=>{const m=maker(e,i);if(m){if(!users.has(m))users.set(m,new Set());users.get(m).add(e)}});
+  const next=new Map(),prevOf=new Map();
+  for(const a of list){const u=users.get(a);if(!u||u.size!==1)continue;const b=[...u][0];
+    if(b.R.mkey===a.R.mkey&&!prevOf.has(b)&&!P.targets.some(t=>t.id===mainOut(a))){next.set(a,b);prevOf.set(b,a)}}
+  const groups=[],groupOf=new Map();
+  for(const e of list){
+    if(prevOf.has(e))continue;
+    const chain=[e];while(next.has(chain.at(-1)))chain.push(next.get(chain.at(-1)));
+    for(const part of chain.length>=4?[chain]:chain.map(x=>[x])){const g={chain:part,head:part.at(-1),level:0};groups.push(g);part.forEach(x=>groupOf.set(x,g))}
+  }
+  const lv=new Map(),level=g=>{
+    if(lv.has(g))return lv.get(g);lv.set(g,0);
+    let deps=0,uses=false;
+    for(const e of g.chain)e.R.slots.forEach((s,i)=>{if(!s.consumed)return;uses=true;const m=maker(e,i),h=m&&groupOf.get(m);if(h&&h!==g)deps=Math.max(deps,level(h))});
+    const v=uses?deps+1:0;lv.set(g,v);return v;
+  };
+  const stages=[];
+  for(const g of groups){g.level=level(g);(stages[g.level]||=[]).push(g)}
+  return{stages,groupOf};
+}
+const chip=(id,n)=>el('button',{type:'button',class:'chip',onclick:ev=>{ev.preventDefault();openItem(id)}},img(id,22),el('span',{},`${n===undefined?'':qty(id,n)+' '}${nameOf(id)}`));
+/* suma las entradas iguales de toda una cadena, sin contar lo que la cadena produce para sí misma */
+function groupInputs(g){
+  const own=new Set(g.chain.slice(0,-1).map(mainOut)),sum=new Map();
+  for(const e of g.chain)for(const x of inputsOf(e))if(!own.has(x.id))sum.set(x.id,(sum.get(x.id)||0)+x.n);
+  return[...sum].map(([id,n])=>({id,n}));
+}
+const open=new Map();
+function renderStages(){
+  const pane=$('#pane-stages'),{stages}=buildStages(),t=totals(result);
+  const items=[]; /* una entrada por casilla, agrupadas por etapa */
+  const raws=[...t.raw].map(([id,n])=>({key:'raw '+id+'*'+n,id,n,raw:true}));
+  const rows0=(stages[0]||[]).map(g=>({key:stepKey(g.head),g}));
+  items.push([...raws,...rows0]);
+  for(let i=1;i<stages.length;i++)items.push((stages[i]||[]).map(g=>({key:stepKey(g.head),g})));
+  const all=items.flat(),doneN=l=>l.filter(x=>done.has(x.key)).length;
+  const firstPending=items.findIndex(l=>l.length&&doneN(l)<l.length);
+  const bar=el('progress',{max:all.length}),label=el('b',{}),cards=[];
+  const paint=()=>{const n=doneN(all);bar.value=n;label.textContent=`${n} de ${all.length} tareas hechas`;cards.forEach(f=>f())};
+  const mark=(list,on)=>{for(const x of list)on?done.add(x.key):done.delete(x.key);save();paint()};
+  const box=(x,content)=>{const c=el('input',{type:'checkbox','aria-label':'Hecho'}),li=el('li',{},c,content);
+    c.onchange=()=>mark([x],c.checked);cards.push(()=>{c.checked=done.has(x.key);li.classList.toggle('done',c.checked)});return li};
+  const rawRow=x=>box(x,el('div',{class:'what'},el('div',{class:'make'},img(x.id,32),el('b',{},`Consigue ${qty(x.id,x.n)} ${nameOf(x.id)}`))));
+  const recipeRow=x=>{const g=x.g,e=g.head,id=mainOut(e),out=e.R.out.find(o=>o.id===id),inp=groupInputs(g);
+    const keep=[...new Set(g.chain.flatMap(c=>c.R.slots.map((s,i)=>s.consumed?null:c.p[i]).filter(Boolean)))];
+    const notes=[...new Set(g.chain.flatMap(c=>c.R.notes))];
+    const extra=e.R.out.filter(o=>o.id!==id).map(o=>`${qty(o.id,o.amt*o.chance*e.runs)} ${nameOf(o.id)}`);
+    return box(x,el('div',{class:'what'},
+      el('div',{class:'make'},img(id,32),el('b',{},`Haz ${qty(id,out.amt*out.chance*e.runs)} ${nameOf(id)}`),
+        el('span',{class:'mut'},g.chain.length>1?`en ${g.chain.length} pasos seguidos`:`${fmt(e.runs)} ${e.runs===1?'vez':'veces'}`)),
+      inp.length?el('div',{class:'chips-in'},el('span',{class:'mut'},'con'),inp.map(a=>chip(a.id,a.n))):el('div',{class:'mut'},'No gasta materiales'),
+      extra.length?el('div',{class:'mut'},'También sale: '+extra.join(', ')):null,
+      keep.length?el('div',{class:'mut'},'Ten a la mano (no se gasta): '+keep.map(nameOf).join(', ')):null,
+      g.chain.length>1?el('details',{},el('summary',{},'Ver el orden de los pasos'),el('ol',{},g.chain.map(c=>el('li',{},el('b',{},nameOf(mainOut(c))),' con '+listText(inputsOf(c)))))):null,
+      notes.map(n=>el('span',{class:'note'},n))))};
+  const sections=items.map((list,i)=>{
+    if(!list.length)return null;
+    const machines=new Map();for(const x of list)if(x.g){const m=x.g.head.R.mkey;if(!machines.has(m))machines.set(m,[]);machines.get(m).push(x)}
+    const rows=list.filter(x=>x.raw);
+    const body=el('div',{class:'stage-body'},
+      rows.length?el('ul',{},rows.map(rawRow)):null,
+      [...machines.values()].map(l=>{const R=l[0].g.head.R;return el('div',{},el('h4',{},R.station&&DB.items[R.station]?img(R.station,28):null,R.machine),el('ul',{},l.map(recipeRow)))}));
+    const peek=el('span',{class:'peek'},list.slice(0,8).map(x=>img(x.raw?x.id:mainOut(x.g.head),22)),list.length>8?el('span',{},`+${list.length-8}`):null);
+    const count=el('span',{class:'mut'}),all_=el('input',{type:'checkbox','aria-label':`Marcar toda la etapa ${i}`});
+    const d=el('details',{class:'stage'},el('summary',{},el('span',{class:'title'},i===0?'Etapa 0: junta materias primas':`Etapa ${i}`),count,peek),
+      el('label',{class:'all'},all_,'Marcar toda la etapa'),body);
+    d.open=open.has(i)?open.get(i):i===(firstPending<0?0:firstPending);
+    d.addEventListener('toggle',()=>open.set(i,d.open));
+    all_.onchange=()=>mark(list,all_.checked);
+    cards.push(()=>{const n=doneN(list);count.textContent=n===list.length?'Lista':`${n} de ${list.length}`;all_.checked=n===list.length;d.classList.toggle('complete',n===list.length)});
+    return d;
+  });
+  const setAll=v=>{sections.forEach(d=>d&&(d.open=v))};
+  pane.replaceChildren(el('div',{class:'progress'},label,el('span',{},
+      el('button',{type:'button',onclick:()=>setAll(true)},'Abrir todo'),el('button',{type:'button',onclick:()=>setAll(false)},'Cerrar todo'),
+      el('button',{type:'button',onclick:()=>{done.clear();save();paint()}},'Desmarcar'))),
+    bar,el('p',{class:'hint'},'Haz las etapas en orden: cada una solo usa cosas de las anteriores.'),...sections.filter(Boolean));
+  paint();
+}
+
+/* ---------- explorador: una meta y sus ingredientes, rama por rama ---------- */
+let trail=[];
+const openBranches=new Set();
+function renderExplorer(){
+  const box=$('#explorer'),{byRecipe,maker}=planIndex();
+  const entryFor=id=>byRecipe.get(result.chosen.get(id)?.id);
+  trail=trail.filter(id=>entryFor(id));
+  if(!trail.length||!P.targets.some(t=>t.id===trail[0]))trail=[P.targets[0].id];
+  const id=trail.at(-1),e=entryFor(id);
+  const go=next=>{trail=next;renderExplorer();$('#explorer').scrollIntoView({block:'nearest'})};
+  const inner=(entry,path)=>el('ul',{class:'branch'},entry.R.slots.map((s,i)=>{
+    const x=entry.p[i],m=maker(entry,i),n=s.amt*(s.consumed?entry.runs:1),key=path+'>'+x+i;
+    const holder=el('div'),can=!!m;
+    const btn=can?el('button',{type:'button',class:'expand','aria-expanded':'false'},'Ver cómo se hace'):null;
+    const show=on=>{holder.replaceChildren(...(on?[recipeHead(m),inner(m,key)]:[]));btn.setAttribute('aria-expanded',String(on));btn.textContent=on?'Ocultar':'Ver cómo se hace'};
+    if(btn){btn.onclick=()=>{const on=!openBranches.has(key);on?openBranches.add(key):openBranches.delete(key);show(on)};if(openBranches.has(key))show(true)}
+    return el('li',{},el('div',{class:'ing'},
+      el('button',{type:'button',class:'name',onclick:()=>openItem(x)},img(x,36),el('span',{},el('b',{},`${qty(x,n)} ${nameOf(x)}`),
+        el('small',{},!s.consumed?'No se gasta, solo tenlo':can?(m.R.machine):'Consíguelo'))),
+      btn,can?el('button',{type:'button',onclick:()=>go([...trail,x])},'Centrar'):null),holder);
+  }));
+  const recipeHead=entry=>el('p',{class:'via'},entry.R.station&&DB.items[entry.R.station]?img(entry.R.station,24):null,
+    el('span',{},`En ${entry.R.machine}, ${fmt(entry.runs)} ${entry.runs===1?'vez':'veces'}`),entry.R.notes.map(n=>el('span',{class:'note'},n)));
+  const goals=P.targets.length>1?el('div',{class:'chips'},P.targets.map(t=>el('button',{type:'button','aria-pressed':String(trail[0]===t.id),onclick:()=>go([t.id])},nameOf(t.id)))):null;
+  const crumbs=trail.length>1?el('nav',{class:'crumbs','aria-label':'Ruta'},el('button',{type:'button',onclick:()=>go(trail.slice(0,-1))},'Atrás'),
+    trail.map((x,i)=>i===trail.length-1?el('b',{},nameOf(x)):el('button',{type:'button',class:'link',onclick:()=>go(trail.slice(0,i+1))},nameOf(x)))):null;
+  const made=e?e.R.out.filter(o=>o.id===id).reduce((a,o)=>a+o.amt*o.chance*e.runs,0):0;
+  const head=el('div',{class:'focus'},img(id,48),el('div',{},el('h3',{},e?`${qty(id,made)} ${nameOf(id)}`:nameOf(id)),e?recipeHead(e):el('p',{class:'mut'},'No necesitas fabricarlo.')),
+    el('button',{type:'button',onclick:()=>openItem(id)},'Cambiar receta'));
+  box.replaceChildren(...[goals,crumbs,head,e&&e.R.slots.length?el('h4',{},'Necesitas'):null,e?inner(e,id):null].filter(Boolean));
+}
+
 const row=(id,value,extra)=>el('li',{},img(id,28),el('span',{class:'nm'},nameOf(id)),el('b',{},value),extra);
 function renderMats(){
   const t=totals(result),pane=$('#pane-mats');
@@ -176,11 +284,15 @@ function draw(refit){
     for(const n of all){if(n.kind==='dummy'){n.w=COL-56;n.h=12}else flip(n);const main=n.x,cross=n.y;n.x=cross;n.y=end-main-(n.kind==='dummy'?n.h:n.h)}
   }
   view.append(sv('defs',{},sv('marker',{id:'arrow',viewBox:'0 0 8 8',refX:8,refY:4,markerWidth:7,markerHeight:7,orient:'auto'},sv('path',{d:'M0 0L8 4L0 8z'}))));
+  /* materias primas: cosas sin ingredientes que alimentan muchas recetas */
+  const fanOut=new Map();
+  for(const n of G.nodes)if(n.kind!=='recipe'){const raw=n.inn.every(e=>!e.a.inn.length);if(raw&&n.out.length>=3)fanOut.set(n,true)}
+  links=[];nodeEls=new Map();
   for(const e of G.edges){
     const pts=tall?[[e.a.x+e.a.w/2,e.a.y],...e.pts.flatMap(d=>[[d.x+d.w/2,d.y+d.h],[d.x+d.w/2,d.y]]),[e.b.x+e.b.w/2,e.b.y+e.b.h]]
       :[[e.a.x+e.a.w,e.a.y+e.a.h/2],...e.pts.flatMap(d=>[[d.x,d.y+d.h/2],[d.x+d.w,d.y+d.h/2]]),[e.b.x,e.b.y+e.b.h/2]];
     let d=`M${pts[0]}`;for(let i=1;i<pts.length;i++){const [x0,y0]=pts[i-1],[x,y]=pts[i],m=(x0+x)/2,my=(y0+y)/2;d+=tall?`C${x0},${my} ${x},${my} ${x},${y}`:`C${m},${y0} ${m},${y} ${x},${y}`}
-    view.append(sv('path',{class:'edge',d,'marker-end':'url(#arrow)'}));
+    const path=sv('path',{class:'edge'+(fanOut.has(e.a)?' common':''),d,'marker-end':'url(#arrow)'});links.push({a:e.a.key,b:e.b.key,path});view.append(path);
   }
   let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity;goalPoint=null;
   for(const n of G.nodes){
@@ -201,14 +313,37 @@ function draw(refit){
       g.dataset.id=n.id;
       if(goal&&!goalPoint)goalPoint=tall?{x:n.x+n.w/2,y:n.y}:{x:n.x+n.w,y:n.y+n.h/2};
     }
-    const open=()=>openItem(g.dataset.id);
-    g.addEventListener('click',()=>{if(travel<8)open()});g.addEventListener('keydown',e=>{if(e.key==='Enter'){open()}});
-    view.append(g);
+    const tap=()=>pick(n.key,g.dataset.id);
+    g.addEventListener('click',()=>{if(travel<8)tap()});g.addEventListener('keydown',e=>{if(e.key==='Enter'){tap()}});
+    nodeEls.set(n.key,g);view.append(g);
   }
   bounds={x0,y0,w:x1-x0,h:y1-y0};
   if(refit)needView=true;
-  placeView();
+  if(edgeChoice===null)$('#chkEdges').checked=G.nodes.length>25;
+  paintPick();placeView();
 }
+/* tocar un cuadro deja visible solo lo que lleva a él y lo que sale de él */
+let links=[],nodeEls=new Map(),picked=null,edgeChoice=null;
+function pick(key,id){picked=picked?.key===key?null:{key,id};paintPick()}
+function paintPick(){
+  const chain=new Set();
+  if(picked&&nodeEls.has(picked.key)){
+    for(const [from,to] of [['b','a'],['a','b']]){const next=new Map();for(const l of links){if(!next.has(l[from]))next.set(l[from],[]);next.get(l[from]).push(l[to])}
+      const seen=new Set([picked.key]),todo=[picked.key];while(todo.length)for(const k of next.get(todo.pop())||[])if(!seen.has(k)){seen.add(k);todo.push(k);chain.add(k)}}
+    chain.add(picked.key);
+  }else picked=null;
+  view.classList.toggle('picking',!!picked);view.classList.toggle('no-common',$('#chkEdges').checked);
+  for(const [k,g] of nodeEls){g.classList.toggle('lit',chain.has(k));g.classList.toggle('picked',picked?.key===k)}
+  for(const l of links)l.path.classList.toggle('lit',chain.has(l.a)&&chain.has(l.b));
+  $('#picked').hidden=!picked;if(picked)$('#pickedName').textContent=nameOf(picked.id);
+}
+$('#chkEdges').onchange=e=>{edgeChoice=e.target.checked;paintPick()};
+$('#bClear').onclick=()=>{picked=null;paintPick()};
+$('#bDetail').onclick=()=>openItem(picked.id);
+$('#bDiagram').onclick=()=>{
+  const d=$('#diagram'),on=d.hidden;d.hidden=!on;$('#bDiagram').textContent=on?'Cerrar diagrama completo':'Ver diagrama completo';$('#bDiagram').setAttribute('aria-expanded',String(on));
+  if(on){picked=null;draw(true);d.scrollIntoView({block:'start'})}
+};
 /* Vista inicial: todo completo si se lee bien; si no, tamaño real empezando por la meta */
 function placeView(){
   const r=svg.getBoundingClientRect();if(!needView||!r.width)return applyView();
@@ -266,11 +401,11 @@ $('#sheet').addEventListener('click',e=>{if(e.target===$('#sheet'))$('#sheet').c
 /* ---------- navegación ---------- */
 function setTab(name){
   for(const b of document.querySelectorAll('[data-tab]')){const on=b.dataset.tab===name;b.setAttribute('aria-selected',String(on));$('#pane-'+b.dataset.tab).hidden=!on}
-  if(name==='tree'&&result)placeView();
+  if(name==='explore'&&result&&!$('#diagram').hidden)placeView();
 }
 for(const b of document.querySelectorAll('[data-tab]'))b.onclick=()=>setTab(b.dataset.tab);
 $('#bHome').onclick=()=>showView('home');
-$('#bPlan').onclick=()=>{showView('plan');placeView()};
+$('#bPlan').onclick=()=>{showView('plan');if(result&&!$('#diagram').hidden)placeView()};
 let timer;$('#search').oninput=()=>{clearTimeout(timer);timer=setTimeout(()=>{limit=60;renderResults()},120)};
 const dark=()=>{const t=document.documentElement.dataset.theme;return t?t==='dark':matchMedia('(prefers-color-scheme:dark)').matches};
 const paintTheme=()=>{$('#bTheme').textContent=dark()?'Modo claro':'Modo oscuro'};
@@ -279,8 +414,8 @@ $('#bTheme').onclick=()=>{const t=dark()?'light':'dark';document.documentElement
 (async()=>{
   const theme=store.get('arbol.tema',null);if(theme)document.documentElement.dataset.theme=theme;paintTheme();
   try{
-    const packs=await (await fetch('data/packs.json')).json(),sel=$('#packSel');
-    const start=async p=>{await loadPack(p);renderSuggest();setTab('tree');if(P.targets.length){showView('plan');refresh()}else showView('home')};
+    const packs=await (await fetch('data/packs.json?v=2')).json(),sel=$('#packSel');
+    const start=async p=>{await loadPack(p);renderSuggest();setTab('stages');if(P.targets.length){showView('plan');refresh()}else showView('home')};
     sel.replaceChildren(...packs.map(p=>el('option',{value:p.id},p.name)));sel.hidden=packs.length<2;sel.onchange=()=>start(packs.find(p=>p.id===sel.value));
     await start(packs[0]);$('#loading').hidden=true;
   }catch(e){console.error(e);$('#home').hidden=true;$('#loading').textContent='No se pudieron cargar las recetas. Si abriste el archivo directamente, sírvelo con un servidor local (mira el README).'}
