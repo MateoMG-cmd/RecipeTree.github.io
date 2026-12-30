@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="es-MX">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Matrix of Materia: árbol de recetas</title>
+<meta name="description" content="Elige qué quieres fabricar en Matrix of Materia y mira el árbol de recetas, los pasos, los materiales y el costo en energía.">
+<link rel="icon" href="icons/favicon.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+  <button class="brand" id="bHome" type="button"><img src="icons/favicon.png" alt="" width="28" height="28"><span id="packName">Matrix of Materia</span></button>
+  <select id="packSel" aria-label="Modpack" hidden></select>
+  <button id="bPlan" type="button" hidden>Ver mi plan</button>
+  <button id="bTheme" type="button">Modo oscuro</button>
+</header>
+
+<main id="home">
+  <h1>¿Qué quieres fabricar?</h1>
+  <p class="lead">Escribe un objeto o toca uno de abajo. Verás cada receta, en qué máquina va y cuánto cuesta.</p>
+  <input id="search" type="search" placeholder="Buscar: circuit, rainbow materia, fusion reactor…" autocomplete="off" aria-label="Buscar objeto">
+  <div id="filters" class="chips" role="group" aria-label="Filtrar por capítulo o tipo"></div>
+  <div id="results" class="grid" aria-live="polite"></div>
+  <div id="suggest">
+    <h2>La matriz de materia</h2>
+    <div id="matrix"></div>
+    <h2>Metas frecuentes</h2>
+    <div id="goals" class="grid"></div>
+  </div>
+</main>
+
+<main id="plan" hidden>
+  <div id="targets"></div>
+  <dl id="stats"></dl>
+  <div class="tabs" role="tablist">
+    <button role="tab" id="tab-tree" data-tab="tree" type="button">Árbol</button>
+    <button role="tab" id="tab-steps" data-tab="steps" type="button">Pasos</button>
+    <button role="tab" id="tab-mats" data-tab="mats" type="button">Materiales y costo</button>
+  </div>
+  <section id="pane-tree" role="tabpanel" aria-labelledby="tab-tree">
+    <div id="canvas">
+      <svg id="svg" xmlns="http://www.w3.org/2000/svg" aria-label="Árbol de recetas"><g id="view"></g></svg>
+      <div class="zoom"><button data-z="1.25" type="button" aria-label="Acercar">+</button><button data-z="0.8" type="button" aria-label="Alejar">−</button><button id="bFit" type="button">Ver todo</button><button id="bEnd" type="button">Ir a la meta</button></div>
+    </div>
+    <p class="hint">Arrastra para moverte, pellizca o usa la rueda para acercar. Toca un objeto para cambiar su receta o marcar que ya lo tienes.</p>
+  </section>
+  <section id="pane-steps" role="tabpanel" aria-labelledby="tab-steps" hidden></section>
+  <section id="pane-mats" role="tabpanel" aria-labelledby="tab-mats" hidden></section>
+</main>
+
+<div id="loading" role="status">Cargando recetas…</div>
+<dialog id="sheet" aria-labelledby="sheetTitle"></dialog>
+<footer>Sitio de fans, no oficial. Recetas y texturas son de los autores de Matrix of Materia y de sus mods.</footer>
+<script src="engine.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
